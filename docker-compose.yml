@@ -22,12 +22,14 @@ services:
       LOCAL_BOT_API_URL: http://telegram-bot-api:8081
     volumes:
       - ./cookies:/cookies:ro
+      - bot_data:/app/data
     depends_on:
       telegram-bot-api:
         condition: service_started
     networks: [dlnet]
 volumes:
   tg_api_data:
+  bot_data:
 networks:
   dlnet:
     driver: bridge

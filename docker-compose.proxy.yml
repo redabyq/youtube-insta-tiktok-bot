@@ -91,6 +91,7 @@ services:
       LOCAL_BOT_API_URL: http://tun2socks:8081
     volumes:
       - ./cookies:/cookies:ro
+      - bot_data:/app/data
     depends_on:
       xray:
         condition: service_healthy
@@ -101,6 +102,7 @@ services:
 
 volumes:
   tg_api_data:
+  bot_data:
 
 networks:
   dlnet:

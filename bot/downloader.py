@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 import yt_dlp
 
 import config
+from links import is_pinterest_url
 
 log = logging.getLogger("downloader")
 
@@ -76,6 +77,8 @@ class DownloadError(Exception):
 
 def friendly_error(error: Exception) -> str:
     message = str(error).lower()
+    if "no video formats found" in message or "no video could be found" in message:
+        return "В публикации не найдено видео. Отправьте ссылку на видеопин, а не на изображение или доску."
     if "empty media response" in message:
         return ("Instagram не предоставил видео. Проверьте доступность публикации "
                 "и обновите cookies Instagram на сервере бота.")
@@ -142,6 +145,9 @@ def _build_format(height, url: str) -> str:
             "best"
         )
     hcap = f"[height<={height}]" if height else ""
+    if is_pinterest_url(url):
+        # Some video pins are intentionally silent. They can still be sent as MP4.
+        return f"bestvideo{hcap}+bestaudio/best{hcap}/bestvideo{hcap}/best/bestvideo"
     return (
         f"bestvideo{hcap}+bestaudio/"
         f"best{hcap}[acodec!=none]/"

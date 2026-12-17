@@ -1,7 +1,8 @@
 # 📥 Telegram Video Downloader Bot (VLESS + REALITY)
 
-A Telegram bot that downloads videos from **YouTube**, **TikTok** and
-**Instagram Reels** in different qualities as **MP4** (video) or **MP3** (audio).
+A Telegram bot that downloads videos from **YouTube**, **TikTok**,
+**Instagram Reels** and **Pinterest** in different qualities as **MP4** (video)
+or **MP3** (audio).
 
 All download traffic is routed through a **VLESS + REALITY** proxy (an
 [xray-core](https://github.com/XTLS/Xray-core) sidecar) so social networks stay
@@ -197,11 +198,45 @@ quality buttons), so a stranger can't trigger a download via a stale button.
 
 ## Usage
 
-1. Send the bot a link (YouTube / TikTok / Instagram Reel).
+### Admin broadcasts
+
+Set `ADMIN_ID` in `.env` to your numeric Telegram user ID (`0` disables the
+feature), then rebuild/restart with `python compose.py up -d --build`.
+The admin has access even when absent from `ALLOWED_USER_IDS`.
+
+In a private chat with the bot, send:
+
+```text
+/broadcast Hello! New download features are available.
+```
+
+The text is sent literally (including line breaks) to saved, currently allowed
+users, including the admin. Only one broadcast runs at a time; the admin gets
+delivery and failure counts. Blocked users are skipped on future broadcasts
+until they interact with the bot again. Sending runs in the background with
+rate limiting and retries for Telegram's flood limits.
+
+Recipients are recorded when authorized users send `/start`, `/help`, or a text
+message in private. Existing users need to interact once after this update;
+the bot cannot discover past users automatically. Groups are not recipients.
+Only chat IDs and active status are stored in `/app/data/users.sqlite3`, on
+the persistent `bot_data` Docker volume. Do not publish this database or delete
+the volume if you want to retain recipients. A broadcast interrupted by a
+restart is not resumed automatically.
+
+### Downloads
+
+1. Send the bot a link (YouTube / TikTok / Instagram Reel / Pinterest video pin).
 2. Pick a format from the inline buttons:
    - 🎵 **MP3** — audio only (192 kbps)
    - 📹 **144p / 360p / 480p / 720p / 1080p / Best** — MP4 video
 3. The bot downloads (through the proxy) and sends the file back.
+
+Pinterest accepts individual `pinterest.com/pin/...` links, regional Pinterest
+pin links, and `pin.it/...` share links. Short links are resolved by yt-dlp.
+Image-only pins, profiles, and boards are not supported. Silent video pins can
+be downloaded as MP4; MP3 requires an audio track. Available quality and cover
+art depend on the source pin. Restricted pins may require `COOKIES_FILE`.
 
 ---
 

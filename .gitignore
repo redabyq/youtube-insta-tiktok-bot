@@ -4,3 +4,6 @@ cookies/*
 __pycache__/
 *.pyc
 .venv/
+data/
+*.sqlite3
+*.sqlite3-*

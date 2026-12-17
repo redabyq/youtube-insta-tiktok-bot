@@ -21,7 +21,7 @@ RUN pip install --no-cache-dir --upgrade "yt-dlp[default,curl-cffi]"
 COPY . .
 
 # Run as a non-root user
-RUN useradd -m appuser
+RUN useradd -m appuser && mkdir -p /app/data && chown appuser:appuser /app/data
 USER appuser
 
 CMD ["python", "-u", "bot.py"]

@@ -14,6 +14,8 @@ def _get_int(name: str, default: int) -> int:
 
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+ADMIN_ID = _get_int("ADMIN_ID", 0)  # 0 disables admin commands.
+USERS_DB_PATH = os.getenv("USERS_DB_PATH", "data/users.sqlite3").strip()
 
 MAX_FILE_SIZE_MB = _get_int("MAX_FILE_SIZE_MB", 50)
 MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024

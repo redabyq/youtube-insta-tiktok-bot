@@ -1,4 +1,4 @@
-"""Telegram bot: download YouTube / TikTok / Instagram Reels as MP4 or MP3.
+"""Telegram bot: download YouTube / TikTok / Instagram / Pinterest as MP4 or MP3.
 
 All media traffic is routed through a VLESS+REALITY proxy (xray sidecar)
 unless disabled via the PROXY_ENABLED env flag.
@@ -21,6 +21,8 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 import config
 import downloader
+from links import is_supported_url
+from users import UserStore
 
 logging.basicConfig(
     level=logging.INFO,
@@ -44,17 +46,13 @@ elif config.PROXY_ENABLED and config.TELEGRAM_USE_PROXY and config.PROXY_URL:
     log.info("Telegram API traffic routed through proxy %s", config.PROXY_URL)
 
 bot = telebot.TeleBot(config.BOT_TOKEN, parse_mode="HTML")
+users = UserStore(config.USERS_DB_PATH)
+_broadcast_lock = threading.Lock()
 
 # Seconds to allow for uploading a media file to Telegram.
 UPLOAD_TIMEOUT = 900
 
 URL_RE = re.compile(r"https?://[^\s]+")
-
-SUPPORTED_HINT = (
-    "youtube.com", "youtu.be", "tiktok.com", "instagram.com",
-    "instagr.am", "vt.tiktok.com",
-    "pornhub.com", "pornhub.org",
-)
 
 # Short-lived store: token -> url  (callback_data is limited to 64 bytes).
 _pending: dict[str, tuple[str, float]] = {}
@@ -84,10 +82,55 @@ def _prune_pending() -> None:
 
 
 def _authorized(user_id: int) -> bool:
-    if config.ALLOW_ALL_USERS:
+    if _is_admin(user_id) or config.ALLOW_ALL_USERS:
         return True
     # Deny-by-default: only explicitly listed ids are allowed.
     return user_id in config.ALLOWED_USER_IDS
+
+
+def _is_admin(user_id: int) -> bool:
+    return config.ADMIN_ID > 0 and user_id == config.ADMIN_ID
+
+
+def _remember_user(message):
+    if message.chat.type == "private" and _authorized(message.from_user.id):
+        users.remember(message.chat.id)
+
+
+def _broadcast(admin_chat_id, text, recipients):
+    sent = failed = 0
+    try:
+        for chat_id in recipients:
+            for attempt in range(3):
+                try:
+                    # Escape text because the bot defaults to HTML parsing.
+                    bot.send_message(chat_id, escape(text), parse_mode="HTML")
+                    sent += 1
+                    break
+                except apihelper.ApiTelegramException as exc:
+                    if exc.error_code == 429 and attempt < 2:
+                        delay = exc.result_json.get('parameters', {}).get('retry_after', 1)
+                        time.sleep(max(1, int(delay)) + 1)
+                        continue
+                    if exc.error_code == 403:
+                        users.deactivate(chat_id)
+                    failed += 1
+                    log.warning("Broadcast delivery failed for chat %s (API %s)", chat_id, exc.error_code)
+                    break
+                except Exception:
+                    failed += 1
+                    log.exception("Broadcast delivery failed for chat %s", chat_id)
+                    break
+            time.sleep(0.1)
+        bot.send_message(admin_chat_id, f"Рассылка завершена. Доставлено: {sent}. Ошибок: {failed}.")
+    except Exception:
+        log.exception("Broadcast interrupted")
+        try:
+            bot.send_message(admin_chat_id, f"Рассылка прервана. Доставлено: {sent}. Ошибок: {failed}.")
+        except Exception:
+            log.exception("Could not report broadcast status")
+    finally:
+        _broadcast_lock.release()
 
 
 def _quality_keyboard(token: str) -> InlineKeyboardMarkup:
@@ -103,6 +146,31 @@ def _quality_keyboard(token: str) -> InlineKeyboardMarkup:
 # --------------------------------------------------------------------------- #
 #  Handlers
 # --------------------------------------------------------------------------- #
+@bot.message_handler(commands=["broadcast"])
+def on_broadcast(message):
+    if not _is_admin(message.from_user.id):
+        bot.reply_to(message, "⛔ Команда доступна только администратору.")
+        return
+    if message.chat.type != "private":
+        bot.reply_to(message, "Отправьте команду в личном чате с ботом.")
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) != 2 or not parts[1].strip():
+        bot.reply_to(message, "Использование: /broadcast текст сообщения\nТекст будет отправлен всем известным пользователям с доступом к боту.")
+        return
+    if not _broadcast_lock.acquire(blocking=False):
+        bot.reply_to(message, "Рассылка уже выполняется. Дождитесь завершения.")
+        return
+    try:
+        _remember_user(message)
+        recipients = [chat_id for chat_id in users.recipients() if _authorized(chat_id)]
+        bot.reply_to(message, f"Начинаю рассылку. Получателей: {len(recipients)}.")
+        threading.Thread(target=_broadcast, args=(message.chat.id, parts[1], recipients), daemon=True).start()
+    except Exception:
+        _broadcast_lock.release()
+        raise
+
+
 @bot.message_handler(commands=["start", "help"])
 def on_start(message):
     if not _authorized(message.from_user.id):
@@ -112,14 +180,16 @@ def on_start(message):
             f"Ваш Telegram ID: <code>{message.from_user.id}</code>.",
         )
         return
+    _remember_user(message)
     bot.reply_to(
         message,
         "👋 <b>Бот для скачивания видео!</b>\n\n"
-        "Отправьте мне ссылку на видео из <b>YouTube</b>, <b>TikTok</b> или на"
-        "<b>Instagram Reels</b> и вам будут доступна функция скачивания в разном формате"
-        "(разные качества MP4, или MP3 аудио).\n\n"
+        "Отправьте мне ссылку на видео из <b>YouTube</b>, <b>TikTok</b>, "
+        "<b>Instagram Reels</b> или <b>Pinterest</b> и выберите формат: "
+        "MP4 в доступном качестве или MP3 аудио.\n"
+        "Для Pinterest подойдут ссылки на видеопины и короткие ссылки pin.it.\n\n"
         f"⚠️ Max file size: <b>{config.MAX_FILE_SIZE_MB} MB</b> "
-        "",
+        + ("\nАдминистратор: /broadcast текст сообщения" if _is_admin(message.from_user.id) else ""),
     )
 
 
@@ -138,17 +208,19 @@ def on_text(message):
         )
         return
 
+    _remember_user(message)
     match = URL_RE.search(message.text or "")
     if not match:
         bot.reply_to(message, "Отправьте мне ссылку на видео. /help для помощи.")
         return
 
     url = match.group(0)
-    if not any(h in url.lower() for h in SUPPORTED_HINT):
+    if not is_supported_url(url):
         bot.reply_to(
             message,
             "Работа с данным сервисом не поддерживается.\n"
-            "Поддерживаемые сервисы: YouTube, TikTok, Instagram Reels.",
+            "Поддерживаемые сервисы: YouTube, TikTok, Instagram Reels, Pinterest.\n"
+            "Для Pinterest отправьте ссылку на отдельный видеопин или pin.it.",
         )
         return
 
