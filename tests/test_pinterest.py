@@ -1,6 +1,7 @@
 """Pinterest routing and format selection, without network access."""
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bot'))
@@ -11,6 +12,13 @@ from links import is_supported_url
 
 
 class PinterestTests(unittest.TestCase):
+    def test_pinterest_uses_normal_requests_without_forced_chunking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for url in ('https://pin.it/2qN3Dneh2', 'https://ru.pinterest.com/pin/977633031604381770/'):
+                opts = downloader._base_opts(tmp, url)
+                self.assertNotIn('impersonate', opts)
+                self.assertEqual(opts['http_chunk_size'], 0)
+
     def test_pin_and_share_links(self):
         for url in (
             'https://www.pinterest.com/pin/664281013778109217/',

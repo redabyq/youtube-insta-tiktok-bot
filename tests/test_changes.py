@@ -105,6 +105,22 @@ class DownloadTests(unittest.TestCase):
                 downloader.download('https://youtu.be/example', '720')
             self.assertEqual(run.call_count, 2)
 
+    def test_range_conflict_retries_once(self):
+        attempts = []
+        def fake_download(opts, url):
+            attempts.append(dict(opts))
+            if len(attempts) == 1:
+                raise RuntimeError('Conflicting range. (start=1034 > end=1033)')
+            (Path(opts['outtmpl']).parent / 'video.mp4').write_bytes(b'video')
+        with patch.object(downloader, '_run_download', side_effect=fake_download):
+            result = downloader.download('https://pin.it/2qN3Dneh2', '720')
+            try:
+                self.assertEqual(len(attempts), 2)
+                self.assertFalse(attempts[1]['continuedl'])
+                self.assertEqual(attempts[1]['http_chunk_size'], 0)
+            finally:
+                shutil.rmtree(Path(result).parent)
+
     @unittest.skipUnless(shutil.which('ffmpeg'), 'ffmpeg unavailable')
     def test_real_cover_embedding_and_failed_cover(self):
         from mutagen.id3 import ID3

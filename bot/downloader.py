@@ -66,6 +66,10 @@ def _looks_empty(msg: str) -> bool:
     return "downloaded file is empty" in msg.lower()
 
 
+def _looks_range_conflict(msg: str) -> bool:
+    return "conflicting range" in msg.lower()
+
+
 def _looks_login_required(msg: str) -> bool:
     m = msg.lower()
     return (
@@ -85,6 +89,9 @@ def friendly_error(error: Exception) -> str:
         return ("Сервис вернул пустой файл даже после повторной загрузки. "
                 "Попробуйте другой формат или качество. Если ошибка повторится, "
                 "отправьте администратору ссылку и выбранный формат.")
+    if _looks_range_conflict(message):
+        return ("Не удалось загрузить фрагменты видео: сервер вернул конфликт диапазонов байтов. "
+                "Повторная загрузка не помогла. Отправьте администратору ссылку и выбранный формат.")
     if "no video formats found" in message or "no video could be found" in message:
         return "В публикации не найдено видео. Отправьте ссылку на видеопин, а не на изображение или доску."
     if "empty media response" in message:
@@ -187,12 +194,15 @@ def _base_opts(tmpdir: str, url: str = "") -> dict:
         "concurrent_fragment_downloads": config.CONCURRENT_FRAGMENTS,
         # Larger read buffer; helps sustain throughput through the tunnel.
         "buffersize": 1024 * 1024,
-        # Cap per-request chunk so a single throttled connection can't stall.
-        "http_chunk_size": 10 * 1024 * 1024,
+        # Do not impose HTTP chunking globally: HLS byte-range fragments already
+        # have bounded Range headers. Chunking can request bytes past their end.
+        "http_chunk_size": 0,
     }
     opts["proxy"] = config.PROXY_URL or ""
-    if _IMPERSONATE is not None:
+    if _IMPERSONATE is not None and not is_pinterest_url(url):
         # Impersonate a real browser's TLS fingerprint to get past 403 walls.
+        # Pinterest works with normal requests; forcing curl impersonation can
+        # instead fail its metadata/short-link requests on some installations.
         opts["impersonate"] = _IMPERSONATE
     # Harmless for non-YouTube URLs (yt-dlp ignores extractor args it doesn't
     # apply); essential for getting past YouTube's 403 media walls.
@@ -309,8 +319,8 @@ def _download(url: str, quality_key: str, tmpdir: str) -> str:
         # YouTube's default client sometimes 403s the media URLs. Retry once
         # forcing the HLS-serving clients, which usually hand out a stream that
         # downloads cleanly.
-        if _looks_empty(str(e)):
-            log.warning("Empty download — retrying once from scratch without HTTP chunking")
+        if _looks_empty(str(e)) or _looks_range_conflict(str(e)):
+            log.warning("Empty download or conflicting byte range — retrying once from scratch without HTTP chunking")
             # Re-extract fresh media URLs and avoid resuming a zero-byte artifact
             # or reusing the range/concurrency settings of the failed transfer.
             opts.update(http_chunk_size=0, concurrent_fragment_downloads=1,
