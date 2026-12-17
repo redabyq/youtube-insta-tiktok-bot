@@ -62,6 +62,10 @@ def _looks_forbidden(msg: str) -> bool:
     return "403" in m or "forbidden" in m
 
 
+def _looks_empty(msg: str) -> bool:
+    return "downloaded file is empty" in msg.lower()
+
+
 def _looks_login_required(msg: str) -> bool:
     m = msg.lower()
     return (
@@ -77,6 +81,10 @@ class DownloadError(Exception):
 
 def friendly_error(error: Exception) -> str:
     message = str(error).lower()
+    if _looks_empty(message):
+        return ("Сервис вернул пустой файл даже после повторной загрузки. "
+                "Попробуйте другой формат или качество. Если ошибка повторится, "
+                "отправьте администратору ссылку и выбранный формат.")
     if "no video formats found" in message or "no video could be found" in message:
         return "В публикации не найдено видео. Отправьте ссылку на видеопин, а не на изображение или доску."
     if "empty media response" in message:
@@ -171,6 +179,8 @@ def _base_opts(tmpdir: str, url: str = "") -> dict:
         "logger": _YDLLogger(),
         "retries": 5,
         "fragment_retries": 10,
+        # Do not silently assemble an empty/incomplete video from failed fragments.
+        "skip_unavailable_fragments": False,
         "socket_timeout": 30,
         # Speed: download DASH/HLS fragments in parallel instead of one-by-one.
         # This is the biggest win over a high-latency proxy (esp. YouTube).
@@ -233,6 +243,19 @@ def _run_download(opts: dict, url: str) -> None:
         ydl.extract_info(url, download=True)
 
 
+def _download_result(opts: dict, url: str, tmpdir: str, is_audio: bool) -> str:
+    _run_download(opts, url)
+    extension = ".mp3" if is_audio else ".mp4"
+    files = [f for f in glob.glob(os.path.join(tmpdir, "*"))
+             if os.path.isfile(f) and f.lower().endswith(extension)]
+    if not files:
+        raise DownloadError("Download produced no file.")
+    result = max(files, key=os.path.getsize)
+    if os.path.getsize(result) == 0:
+        raise DownloadError("The downloaded file is empty")
+    return result
+
+
 def download(url: str, quality_key: str) -> str:
     tmpdir = tempfile.mkdtemp(prefix="dl_")
     try:
@@ -281,12 +304,18 @@ def _download(url: str, quality_key: str, tmpdir: str) -> str:
         ]
 
     try:
-        _run_download(opts, url)
+        result = _download_result(opts, url, tmpdir, is_audio)
     except Exception as e:  # noqa: BLE001
         # YouTube's default client sometimes 403s the media URLs. Retry once
         # forcing the HLS-serving clients, which usually hand out a stream that
         # downloads cleanly.
-        if _is_youtube(url) and _looks_forbidden(str(e)):
+        if _looks_empty(str(e)):
+            log.warning("Empty download — retrying once from scratch without HTTP chunking")
+            # Re-extract fresh media URLs and avoid resuming a zero-byte artifact
+            # or reusing the range/concurrency settings of the failed transfer.
+            opts.update(http_chunk_size=0, concurrent_fragment_downloads=1,
+                        continuedl=False)
+        elif _is_youtube(url) and _looks_forbidden(str(e)):
             log.warning("YouTube 403 — retrying with HLS-only player clients")
             opts["extractor_args"] = _extractor_args(_YT_PLAYER_CLIENTS_FALLBACK)
         # TikTok's web API hides sensitive/age-gated posts behind a login wall.
@@ -307,19 +336,11 @@ def _download(url: str, quality_key: str, tmpdir: str) -> str:
             except OSError:
                 pass
         try:
-            _run_download(opts, url)
+            result = _download_result(opts, url, tmpdir, is_audio)
         except Exception as e2:  # noqa: BLE001
             log.warning("Download retry failed: %s", e2)
             raise DownloadError(friendly_error(e2)) from e2
 
-    extension = ".mp3" if is_audio else ".mp4"
-    files = [f for f in glob.glob(os.path.join(tmpdir, "*"))
-             if os.path.isfile(f) and f.lower().endswith(extension)]
-    if not files:
-        raise DownloadError("Download produced no file.")
-
-    # Pick the largest resulting file (the merged/converted output).
-    result = max(files, key=os.path.getsize)
     if is_audio:
         _add_cover(result, tmpdir)
     return result

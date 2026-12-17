@@ -58,6 +58,53 @@ class DownloadTests(unittest.TestCase):
             self.assertNotIn('ERROR:', message)
             self.assertNotEqual(raw, message)
 
+    def test_empty_download_retries_cleanly_and_preserves_cookies(self):
+        attempts = []
+        with tempfile.TemporaryDirectory() as tmp:
+            cookie_source = Path(tmp) / 'source.txt'
+            cookie_source.write_text('# Netscape HTTP Cookie File\n')
+
+            def fake_download(opts, url):
+                attempts.append(dict(opts))
+                folder = Path(opts['outtmpl']).parent
+                self.assertTrue(Path(opts['cookiefile']).exists())
+                if len(attempts) == 1:
+                    (folder / 'video.mp4.part').write_bytes(b'')
+                    raise RuntimeError('ERROR: The downloaded file is empty')
+                self.assertFalse((folder / 'video.mp4.part').exists())
+                (folder / 'video.mp4').write_bytes(b'video')
+
+            with patch.object(downloader.config, 'COOKIES_FILE', str(cookie_source)), patch.object(downloader, '_run_download', side_effect=fake_download):
+                result = downloader.download('https://www.pinterest.com/pin/123/', '720')
+                try:
+                    self.assertEqual(Path(result).read_bytes(), b'video')
+                    self.assertEqual(len(attempts), 2)
+                    self.assertEqual(attempts[1]['http_chunk_size'], 0)
+                    self.assertEqual(attempts[1]['concurrent_fragment_downloads'], 1)
+                    self.assertFalse(attempts[1]['continuedl'])
+                    self.assertEqual(attempts[0]['format'], attempts[1]['format'])
+                finally:
+                    shutil.rmtree(Path(result).parent)
+
+    def test_zero_byte_output_is_never_returned(self):
+        folders = []
+        def fake_download(opts, url):
+            folder = Path(opts['outtmpl']).parent
+            folders.append(folder)
+            (folder / 'audio.mp3').write_bytes(b'')
+        with patch.object(downloader, '_run_download', side_effect=fake_download), patch.object(downloader, '_add_cover') as cover:
+            with self.assertRaisesRegex(downloader.DownloadError, 'пустой файл'):
+                downloader.download('https://youtu.be/example', 'mp3')
+            self.assertEqual(len(folders), 2)
+            self.assertFalse(folders[0].exists())
+            cover.assert_not_called()
+
+    def test_repeated_empty_error_is_bounded(self):
+        with patch.object(downloader, '_run_download', side_effect=RuntimeError('The downloaded file is empty')) as run:
+            with self.assertRaisesRegex(downloader.DownloadError, 'пустой файл'):
+                downloader.download('https://youtu.be/example', '720')
+            self.assertEqual(run.call_count, 2)
+
     @unittest.skipUnless(shutil.which('ffmpeg'), 'ffmpeg unavailable')
     def test_real_cover_embedding_and_failed_cover(self):
         from mutagen.id3 import ID3
